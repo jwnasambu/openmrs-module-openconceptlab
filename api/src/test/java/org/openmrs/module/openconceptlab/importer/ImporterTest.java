@@ -601,9 +601,7 @@ public class ImporterTest extends BaseContextMockTest {
 
 		invokeVerifyCollectionSchema(parser);
 
-		assertEquals(JsonToken.FIELD_NAME, parser.getCurrentToken());
-		assertEquals("concepts", parser.getCurrentName());
-		assertEquals(JsonToken.START_ARRAY, invokeAdvanceToListOf("concepts", "mappings", parser));
+		assertEquals(JsonToken.END_OBJECT, parser.getCurrentToken());
 	}
 
 	/**
@@ -670,6 +668,31 @@ public class ImporterTest extends BaseContextMockTest {
 		String json = "{\"collection\":{\"id\":\"refapp\"},\"concepts\":[],\"mappings\":[]}";
 
 		expectImportException(() -> invokeVerifyCollectionSchema(createParser(json)));
+	}
+
+	/**
+	 * @see Importer#verifyCollectionUsesOpenMRSValidationSchema(JsonParser)
+	 * @verifies reject a collection whose metadata follows the content arrays
+	 */
+	@Test
+	public void verifyCollectionSchema_shouldRejectCollectionWhenMetadataFollowsArrays() throws Exception {
+		String json = "{\"concepts\":[],\"mappings\":[],\"collection\":{\"id\":\"refapp\",\"custom_validation_schema\":\"OCL\"}}";
+
+		expectImportException(() -> invokeVerifyCollectionSchema(createParser(json)));
+	}
+
+	/**
+	 * @see Importer#verifyCollectionUsesOpenMRSValidationSchema(JsonParser)
+	 * @verifies allow an OpenMRS collection whose metadata follows the content arrays
+	 */
+	@Test
+	public void verifyCollectionSchema_shouldAllowOpenMRSCollectionWhenMetadataFollowsArrays() throws Exception {
+		String json = "{\"concepts\":[],\"mappings\":[],\"type\":\"Collection Version\",\"custom_validation_schema\":\"OpenMRS\"}";
+		JsonParser parser = createParser(json);
+
+		invokeVerifyCollectionSchema(parser);
+
+		assertEquals(JsonToken.END_OBJECT, parser.getCurrentToken());
 	}
 
 	/**
@@ -740,6 +763,58 @@ public class ImporterTest extends BaseContextMockTest {
 
 		verify(saver).saveConcept(any(CacheService.class), any(Import.class), any(OclConcept.class),
 		        any(ValidationType.class));
+	}
+
+	/**
+	 * @see Importer#run()
+	 * @verifies fail before saving contents when non OpenMRS collection metadata follows the arrays
+	 */
+	@Test
+	public void runUpdate_shouldFailBeforeSavingWhenCollectionSchemaFollowsArrays() throws Exception {
+		setupSnapshotSubscription();
+
+		String badCollectionJson = "{\"concepts\":[{\"id\":\"1\"}],\"mappings\":[{\"external_id\":\"m1\"}],"
+		        + "\"collection\":{\"id\":\"test\",\"custom_validation_schema\":\"OCL\"}}";
+		OclResponse oclResponse = new OclClient.OclResponse(IOUtils.toInputStream(badCollectionJson),
+		        badCollectionJson.length(), new Date());
+		when(oclClient.fetchSnapshotUpdates(subscription.getUrl(), subscription.getToken(),
+		        lastSuccessfulImport.getOclDateStarted())).thenReturn(oclResponse);
+
+		importer.run();
+
+		verify(importService).failImport(any(Import.class),
+		    argThat(containsString("custom_validation_schema=OCL")));
+		verify(saver, never()).saveConcept(any(CacheService.class), any(Import.class), any(OclConcept.class),
+		    any(ValidationType.class));
+		verify(saver, never()).saveMapping(any(CacheService.class), any(Import.class), any(OclMapping.class));
+	}
+
+	/**
+	 * @see Importer#run()
+	 * @verifies import concepts and mappings when OpenMRS collection metadata follows the arrays
+	 */
+	@Test
+	public void runUpdate_shouldImportAllContentsWhenOpenMRSCollectionMetadataFollowsArrays() throws Exception {
+		setupSnapshotSubscription();
+
+		String collectionJson = "{\"concepts\":[{\"id\":\"1\",\"url\":\"/orgs/Test/sources/Test/concepts/1/\","
+		        + "\"version_url\":\"/orgs/Test/sources/Test/concepts/1/v1/\"}],"
+		        + "\"mappings\":[{\"external_id\":\"m1\",\"map_type\":\"Same As\","
+		        + "\"from_concept_url\":\"/orgs/Test/sources/Test/concepts/1/\","
+		        + "\"to_concept_url\":\"/orgs/Test/sources/Test/concepts/2/\","
+		        + "\"url\":\"/orgs/Test/sources/Test/mappings/m1/\"}],"
+		        + "\"type\":\"Collection Version\",\"custom_validation_schema\":\"OpenMRS\"}";
+		OclResponse oclResponse = new OclClient.OclResponse(IOUtils.toInputStream(collectionJson),
+		        collectionJson.length(), new Date());
+		when(oclClient.fetchSnapshotUpdates(subscription.getUrl(), subscription.getToken(),
+		        lastSuccessfulImport.getOclDateStarted())).thenReturn(oclResponse);
+
+		importer.run();
+
+		verify(saver).saveConcept(any(CacheService.class), any(Import.class), any(OclConcept.class),
+		        any(ValidationType.class));
+		verify(saver).saveMapping(any(CacheService.class), any(Import.class), any(OclMapping.class));
+		verify(importService, never()).failImport(any(Import.class), any(String.class));
 	}
 
 	/**

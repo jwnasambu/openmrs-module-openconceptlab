@@ -45,8 +45,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -328,6 +331,39 @@ public class Importer implements Runnable {
 	}
 
 	private void processInput() throws IOException {
+		File spoolFile = File.createTempFile("ocl-import-", ".json");
+		try {
+			CountingInputStream source = in;
+			try (OutputStream out = new FileOutputStream(spoolFile)) {
+				IOUtils.copy(source, out);
+			} finally {
+				source.close();
+			}
+
+			try (InputStream metadataIn = new FileInputStream(spoolFile)) {
+				JsonParser metadataParser = new ObjectMapper().getJsonFactory().createJsonParser(metadataIn);
+				try {
+					JsonToken token = metadataParser.nextToken();
+					if (token != JsonToken.START_OBJECT) {
+						throw new IOException("JSON must start from an object");
+					}
+					verifyCollectionUsesOpenMRSValidationSchema(metadataParser);
+				} finally {
+					metadataParser.close();
+				}
+			}
+
+			in = new CountingInputStream(new FileInputStream(spoolFile));
+			processSpooledInput();
+		} finally {
+			IOUtils.closeQuietly(in);
+			if (!spoolFile.delete()) {
+				spoolFile.deleteOnExit();
+			}
+		}
+	}
+
+	private void processSpooledInput() throws IOException {
 		ObjectMapper objectMapper = new ObjectMapper();
 		objectMapper.getDeserializationConfig().setDateFormat(new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss"));
 		JsonParser parser = objectMapper.getJsonFactory().createJsonParser(in);
@@ -336,8 +372,6 @@ public class Importer implements Runnable {
 		if (token != JsonToken.START_OBJECT) {
 			throw new IOException("JSON must start from an object");
 		}
-
-		verifyCollectionUsesOpenMRSValidationSchema(parser);
 
 		token = advanceToListOf(CONCEPTS_FIELD, MAPPINGS_FIELD, parser);
 
@@ -490,11 +524,8 @@ public class Importer implements Runnable {
 	 * updates, which carry custom_validation_schema at the top level without a nested "collection"
 	 * object). Source payloads and metadata-less JSON are not checked.
 	 * <p>
-	 * The metadata block always precedes the "concepts"/"mappings" arrays, so only the leading
-	 * fields of the top-level object are scanned. The parser is left at the "concepts" or
-	 * "mappings" field name (or at the end of the object when neither exists) so that
-	 * {@link #advanceToListOf(String, String, JsonParser)} can continue from where this method
-	 * stopped.
+	 * The entire top-level object is scanned regardless of JSON field order, skipping over the
+	 * "concepts" and "mappings" arrays so that metadata appearing after them is still read.
 	 *
 	 * @throws ImportException if a collection export is not validated with the OpenMRS schema
 	 */
@@ -508,12 +539,13 @@ public class Importer implements Runnable {
 		}
 
 		CollectionMetadata metadata = new CollectionMetadata();
-		boolean reachedContentList = false;
-		while (token != null && token != JsonToken.END_OBJECT && !reachedContentList) {
+		while (token != null && token != JsonToken.END_OBJECT) {
 			if (token == JsonToken.FIELD_NAME) {
 				String name = parser.getCurrentName();
 				if (CONCEPTS_FIELD.equals(name) || MAPPINGS_FIELD.equals(name)) {
-					reachedContentList = true;
+					token = parser.nextToken();
+					parser.skipChildren();
+					token = parser.nextToken();
 				} else {
 					token = readMetadataField(parser, name, metadata);
 				}
@@ -570,7 +602,7 @@ public class Importer implements Runnable {
 	}
 
 	/**
-	 * Holds the facts gathered from the leading metadata fields of an export.
+	 * Holds the facts gathered from the metadata fields of an export.
 	 */
 	private static class CollectionMetadata {
 		boolean foundCollection;
