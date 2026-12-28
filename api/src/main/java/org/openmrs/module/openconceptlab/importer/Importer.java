@@ -45,8 +45,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -54,6 +52,8 @@ import java.net.URI;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
@@ -331,16 +331,16 @@ public class Importer implements Runnable {
 	}
 
 	private void processInput() throws IOException {
-		File spoolFile = File.createTempFile("ocl-import-", ".json");
+		Path spoolFile = Files.createTempFile("ocl-import-", ".json");
 		try {
 			CountingInputStream source = in;
-			try (OutputStream out = new FileOutputStream(spoolFile)) {
+			try (OutputStream out = Files.newOutputStream(spoolFile)) {
 				IOUtils.copy(source, out);
 			} finally {
 				source.close();
 			}
 
-			try (InputStream metadataIn = new FileInputStream(spoolFile)) {
+			try (InputStream metadataIn = Files.newInputStream(spoolFile)) {
 				JsonParser metadataParser = new ObjectMapper().getJsonFactory().createJsonParser(metadataIn);
 				try {
 					JsonToken token = metadataParser.nextToken();
@@ -353,13 +353,11 @@ public class Importer implements Runnable {
 				}
 			}
 
-			in = new CountingInputStream(new FileInputStream(spoolFile));
+			in = new CountingInputStream(Files.newInputStream(spoolFile));
 			processSpooledInput();
 		} finally {
 			IOUtils.closeQuietly(in);
-			if (!spoolFile.delete()) {
-				spoolFile.deleteOnExit();
-			}
+			Files.deleteIfExists(spoolFile);
 		}
 	}
 
